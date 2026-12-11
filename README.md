@@ -1,174 +1,108 @@
 # DURANT Fantasy Basketball Ranker
 
-A fantasy basketball ranking tool for custom head-to-head category leagues, built around the DURANT (Dynamic Unbiased Rankings Applying Normalised Transformations) methodology.
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-Designed for leagues with non-standard categories — this one scores 14 categories including double-doubles, triple-doubles, technical fouls, personal fouls, and flagrant fouls alongside the standard stats.
+A ranking and in-season toolkit for a 14-category head-to-head fantasy basketball league. It scores players with DURANT (Dynamic Unbiased Rankings Applying Normalised Transformations), a z-score that also penalises week-to-week volatility, then turns those scores into a draft board, a trade analyzer and season simulations.
 
-## Why DURANT instead of Yahoo's rankings
+Built for my own 10-team league, which scores double-doubles, triple-doubles, personal fouls and technicals on top of the usual stats, so Yahoo's default rankings don't fit it.
 
-Yahoo uses plain z-scores, which measure how much a player produces relative to the league average. DURANT adds a variance penalty that makes it specifically suited to weekly head-to-head leagues:
+**Stack:** Python · pandas · NumPy · SciPy · nba_api · Basketball Reference data · Yahoo Fantasy API
+
+![Draft board: players ranked by DURANT score with per-category values](docs/screenshots/draft-board.png)
+
+## What it does
+
+- **Rankings.** Projects every player's per-game output from three seasons of game logs and scores them across all 14 categories. Output goes to the console and to `durant_rankings_2026_27.csv`, plus a separate rookie list.
+- **Draft board.** A single offline HTML file: search, filter by position, sort by any category, and click a rank to mark a player drafted. During a Yahoo draft it can mark picks automatically.
+- **Trade analyzer and finder.** Scores a two-team trade by how it changes each side's expected categories won per week, or searches every 1-for-1 swap for trades that help both teams.
+- **Season tools.** Punt planner, projected standings from the real schedule, championship odds (Monte Carlo), buy-low/sell-high from this season's game logs, and weekly schedule strength.
+- **Dashboard.** `scripts/serve_dashboard.py` puts every in-season tool behind a form on a local web page instead of a command line.
+- **Backtests.** A walk-forward harness projects each past season using only earlier data and scores the result against what actually happened.
+
+## How the score works
+
+Yahoo uses plain z-scores: how far a player sits above the league average. DURANT divides by a bigger number when the player is inconsistent:
 
 ```
 G = (player_stat − league_mean) / √(σ² + κ · τ²)
 ```
 
-- **σ** — standard deviation across the rostered player pool
-- **τ** — the player's own week-to-week variance in that category
-- **κ** — a roster-size scaling factor (`1 + 1/roster_size`)
+- **σ**: standard deviation across the rostered player pool
+- **τ**: the player's own week-to-week variance in that category
+- **κ**: a roster-size factor, `1 + 1/roster_size`
 
-The key insight: a player who scores 30 points one week and 8 the next has the same season average as a consistent 19-point scorer — but the volatile player is less valuable in H2H because that 8-point week likely loses you the category. DURANT penalises that volatility. Yahoo ignores it entirely.
+A player who scores 30 one week and 8 the next has the same average as a steady 19-point scorer, but in head-to-head the 8-point week usually loses you the category. DURANT ranks the steady player higher.
 
-## League setup
+The league's 14 categories:
 
-This tool is configured for a 10-team, 13-player roster league with these 14 categories:
-
-| Category | Direction | Notes |
-|----------|-----------|-------|
-| FGM | High | |
-| FG% | High | Volume-weighted by FGA |
-| FTM | High | |
-| 3PTM | High | |
-| PTS | High | |
-| REB | High | |
-| AST | High | |
-| ST | High | |
-| BLK | High | |
-| TO | Low | Lower is better |
-| PF | Low | Lower is better |
+| Category | Better | Notes |
+|---|---|---|
+| FGM, FTM, 3PTM, PTS, REB, AST, ST, BLK | High | |
+| FG% | High | Weighted by attempts |
+| DD, TD | High | Double- and triple-doubles per game |
+| TO, PF | Low | |
 | TECH | Low | Estimated from foul rate |
-| DD | High | Double-doubles per game |
-| TD | High | Triple-doubles per game |
 
-FF (flagrant fouls) was considered but removed — the NBA API has no reliable per-player data source, and assigning everyone the same default value produces a G-score of zero for all players (fake precision).
+Flagrant fouls were dropped: the NBA API has no reliable per-player source, and giving everyone the same value just produces a score of zero for all of them.
 
-## Project structure
+## Run it locally
 
+You need Python 3.10+.
+
+```bash
+git clone https://github.com/mch050916/FantasyBasketballRanking
+cd FantasyBasketballRanking
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+python main.py                         # rankings (first run fetches game logs, ~6–8 min, then cached)
+python scripts/build_draft_board.py    # writes draft_board_2026_27.html
+python scripts/serve_dashboard.py      # in-season tools at http://localhost:8731
 ```
-├── main.py          # Entry point — run this
-├── config.py        # League settings — edit this each season
-├── data.py          # Data loading: BBR CSVs + NBA API fetching
-├── model.py         # Core DURANT formula: projections, tau, G-scores
-├── output.py        # Formatting and saving rankings
-├── validate.py      # Accuracy checks against known rankings
-└── requirements.txt
-```
 
-## Trade analyzer
-
-Given all 10 league rosters, evaluates a two-team trade by how it changes each
-side's expected categories won per week against the league field.
+Trade and season tools need every team's roster: copy `rosters_example.csv` to `rosters.csv` and fill it in. For example:
 
 ```bash
 python scripts/analyze_trade.py --team "Chester" --partner "Bob" \
     --give "Jalen Johnson,Kyrie Irving" --get "Alperen Sengun"
 ```
 
-Copy `rosters_example.csv` to `rosters.csv` and fill in all 10 rosters first.
-Run `main.py` at least once beforehand so the game-log cache exists — the
-analyzer reads that cache rather than fetching, and on a cold cache it would
-only pull the rostered players, giving a thinner league-wide sample than the
-full pipeline builds.
+To sync picks from a Yahoo draft room, run `scripts/setup_yahoo_oauth.sh` once, serve the board with `python3 -m http.server 8000`, open it at `http://localhost:8000/draft_board_2026_27.html`, and run `python3 scripts/live_draft_sync.py` in a second terminal. Picks it can't match to a name show up as a toast so you can mark them by hand.
 
-A simulated week resamples each player's real observed weeks from the cached
-game logs, rescaled to this season's projection — rather than assuming a
-normal distribution, which reports a confident coin flip on sparse categories
-like TD and TECH where both teams realistically finish level. Ties count as
-half a win and are reported per category.
+### New season
 
-This changes no player's score: `durant_rankings_2026_27.csv` is unaffected.
+1. Download the season totals CSV from [Basketball Reference](https://www.basketball-reference.com/leagues/NBA_2025_totals.html) (Share → CSV) into the project root.
+2. Update `game_log_seasons` and the season-totals file list in `config.py`, most recent first.
+3. Delete `game_log_cache.pkl` and `tech_cache.pkl`, then run `python main.py`.
 
-## Draft board
+Category weights, league size and roster settings all live in `config.py`. FG% and TO are discounted to 0.5 and ST, BLK, 3PTM, DD and TD to 0.8, because those categories swing a lot from week to week.
 
-`draft_board_2026_27.html` is a standalone, offline draft-day tool: search,
-filter by position, sort by category, and click a player's rank to mark them
-drafted. Regenerate it after any pipeline rerun:
+## Tests
 
 ```bash
-python scripts/build_draft_board.py
+python -m pytest tests
 ```
 
-Open it directly (double-click, or `open draft_board_2026_27.html`) for normal
-use — it's a single self-contained file, no server or network required.
+About 400 tests cover the data loading, the DURANT model, the head-to-head simulator, the trade tools, the dashboard and the backtest harness. `main.py` also compares its output with Yahoo's real 2024-25 9-category rankings (`actual_9cat_24_25.csv`) as a rough check: Spearman correlation, share within ±5 ranks, and mean absolute error.
 
-### Live-syncing picks from a Yahoo draft
-
-If your draft happens in Yahoo's own draft room, the board can auto-mark
-picks as they happen instead of you clicking each one:
-
-```bash
-# one-time setup (registers a personal Yahoo API app + authorizes it)
-scripts/setup_yahoo_oauth.sh
-
-# during the draft, in one terminal:
-python3 -m http.server 8000
-# then open http://localhost:8000/draft_board_2026_27.html in your browser
-# (auto-sync needs the board served over http — opening the file directly
-# blocks the polling; everything else about the board works either way)
-
-# in a second terminal, also during the draft:
-python3 scripts/live_draft_sync.py
-```
-
-The sync script polls Yahoo every few seconds and writes `drafted_live.json`;
-the board picks up new names from it automatically. Manual clicking still
-works alongside it, and if a pick can't be matched to a name on the board
-you'll get a toast naming it so you can mark it yourself.
-
-## Setup
-
-```bash
-git clone https://github.com/chesterman/durant-fantasy-ranker
-cd durant-fantasy-ranker
-
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-## Data
-
-Download season totals CSVs from [Basketball Reference](https://www.basketball-reference.com/leagues/NBA_2025_totals.html) (use the Share > CSV option). Place them in the project root:
+## Layout
 
 ```
-basketball_reference_2024_25_total_stats.csv
-basketball_reference_2023_24_total_stats.csv
+main.py              entry point: load data, project, score, save rankings
+config.py            league settings, category weights, seasons
+data.py              Basketball Reference CSVs + NBA API game logs (cached)
+model.py             projections, τ and DURANT scores
+h2h_sim.py           simulated weeks, resampled from real game logs
+trade.py             expected categories won, matchup win rates
+backtest.py          walk-forward backtests
+dashboard_server.py  form → CLI arguments for the local dashboard
+scripts/             draft board, Yahoo sync, trade and season tools
+tests/               unit and regression tests
+docs/                design decisions and research notes
 ```
 
-Update `BBR_FILES` in `main.py` and `game_log_seasons` in `config.py` to match.
+## Known limits
 
-## Usage
-
-```bash
-python main.py
-```
-
-On first run, the script fetches game logs for the top 150 players from the NBA API. This takes around 6–8 minutes. Results are cached to `game_log_cache.pkl` — subsequent runs are instant.
-
-Output is printed to the console and saved to `durant_rankings_2025_26.csv`.
-
-## Updating for a new season
-
-1. Download the new Basketball Reference CSV
-2. Add it to `BBR_FILES` in `main.py` (most recent first)
-3. Update `game_log_seasons` in `config.py`
-4. Delete `game_log_cache.pkl` and `tech_cache.pkl`
-5. Run `python main.py`
-
-The only file you need to edit regularly is `config.py` — category weights, league size, and roster settings all live there.
-
-## Tuning category weights
-
-The weights in `config.py` encode how much each category matters in weekly H2H matchups. Some principles:
-
-- **FG%** is weekly noise — discounted to 0.5
-- **ST, BLK, 3PTM** are low-count and volatile — discounted to 0.8
-- **TO** — elite players naturally create more turnovers; the penalty is discounted to 0.5
-- **DD/TD** — currently set to 0.8; increase if double-doubles frequently decide your matchups
-
-After each season, check which categories your team won and lost most often. If you're consistently losing a category you expected to win, its weight may be understated.
-
-## Validation
-
-The repo includes `actual_9cat_24_25.csv` — Yahoo's actual 2024-25 rankings for a standard 9-category league. Running `main.py` automatically compares our 14-category projections against this as a directional accuracy check (Spearman correlation, hit rate within ±5 ranks, MAE).
-
-Since the category sets differ, perfect agreement isn't expected — but correlation above 0.65 and a hit rate above 30% suggests the model is broadly sensible.
+- The simulator resamples each player's real past weeks rather than assuming a normal distribution, so players with few games in the cache get thin samples.
+- Technical fouls are estimated from foul rate, not measured.
+- Tuned for one league's 14 categories. Another format needs changes in `config.py`.
